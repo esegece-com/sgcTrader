@@ -28,7 +28,8 @@ interface
 implementation
 
 uses
-  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+  Winapi.Windows, Winapi.Messages, Winapi.DwmApi, System.SysUtils,
+  System.Classes,
   System.TypInfo, System.Rtti, System.Math, System.StrUtils, System.UITypes,
   System.Generics.Collections, Vcl.Forms, Vcl.Graphics, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus, Vcl.Imaging.pngimage,
@@ -36,6 +37,7 @@ uses
   sgcNavigation_Dialog, sgcNavigation_Dock, sgcNavigation_Dock_VCL,
   sgcNavigation_Palette, sgcNavigation_Palette_VCL,
   sgcToolbar_Model, sgcToolbar_VCL, sgcGrid_Columns, sgcGrid_VCL,
+  sgcCharts_Axis, sgcCharts_Chart, sgcCharts_Series_Financial,
   sgcEditors_VCL, sgcEditors_VCL_Lookup, sgcTrader_Types, sgcTrader_Credentials,
   sgcTrader_Hub, sgcTrader_UI_Panel, sgcTrader_UI_Chart,
   sgcTrader_UI_Chart_Orders, sgcTrader_UI_Chart_Indicators,
@@ -46,9 +48,9 @@ uses
 const
   CS_UITEST_TICK = 200;
   CS_UITEST_TOTAL_MS = 540000;
-  CS_UITEST_FLOWS: array [1 .. 13] of string = ('Start', 'Palette', 'Chart',
+  CS_UITEST_FLOWS: array [1 .. 14] of string = ('Start', 'Palette', 'Chart',
     'Order', 'ChartRequest', 'Workspace', 'Settings', 'Lock', 'Exit', 'Hide',
-    'ChartToolbar', 'Brokers', 'TradingCommands');
+    'ChartToolbar', 'Brokers', 'TradingCommands', 'IndicatorSymbol');
   // flow 12: a broker id that is not in sgcTraderHubBrokerIds, as an older
   // or hand-edited settings file can hold
   CS_UITEST_OLD_BROKER = 'oldbroker';
@@ -87,6 +89,7 @@ type
     FCid: string;
     FHidden: TArray<TsgcDockPanel>;
     FHideText: string;
+    FTarget: string;
     procedure OnTimer(Sender: TObject);
     procedure DoStep;
     procedure DoSave;
@@ -119,6 +122,7 @@ type
     procedure DoFlow11;
     procedure DoFlow12;
     procedure DoFlow13;
+    procedure DoFlow14;
     procedure DoShowHidden;
   public
     constructor Create;
@@ -612,6 +616,8 @@ begin
       DoFlow12;
     13:
       DoFlow13;
+    14:
+      DoFlow14;
   end;
 end;
 
@@ -634,8 +640,8 @@ begin
     aState, aText]));
   DoSave;
   // the order: 1, 11 ChartToolbar (the default workspace), 2 to 8, 10 Hide,
-  // 12 Brokers, 13 TradingCommands, then 9 Exit, which closes the app (the
-  // run script writes the result line of flow 9)
+  // 12 Brokers, 13 TradingCommands, 14 IndicatorSymbol, then 9 Exit, which
+  // closes the app (the run script writes the result line of flow 9)
   case FFlow of
     1:
       FFlow := 11;
@@ -645,7 +651,7 @@ begin
       FFlow := 10;
     10:
       FFlow := 12;
-    13:
+    14:
       FFlow := 9;
   else
     Inc(FFlow);
@@ -1979,14 +1985,1346 @@ begin
   end;
 end;
 
+{ 14. an EMA on the chart, then another symbol and back through the
+  palette: the EMA holds only values of the new candles and the price axis
+  fits the new prices (the indicators kept the values of the old symbol;
+  back on the first symbol its candles are in the hub already, so the whole
+  history replaces the bars in one load) }
+
+function DoIndicatorRange(aIndicators: TsgcTraderChartIndicatorList;
+aIndex: Integer; out aPoints: Integer; out aMin, aMax: Double): Integer;
+var
+  oSeries: TsgcChartSeries_Indicator;
+  i: Integer;
+  vValue: Double;
+begin
+  Result := 0;
+  aPoints := 0;
+  aMin := 0;
+  aMax := 0;
+  if (aIndex < 0) or (aIndex >= aIndicators.Count) then
+    Exit;
+  oSeries := DoField(aIndicators.Items[aIndex], 'FSeries')
+    .AsObject as TsgcChartSeries_Indicator;
+  aPoints := oSeries.PointCount;
+  for i := 0 to aPoints - 1 do
+  begin
+    vValue := oSeries.Values[0, i];
+    if IsNan(vValue) then
+      Continue;
+    if (Result = 0) or (vValue < aMin) then
+      aMin := vValue;
+    if (Result = 0) or (vValue > aMax) then
+      aMax := vValue;
+    Inc(Result);
+  end;
+end;
+
+function DoPriceAxisMax(aChart: TsgcTraderChartPanel): Double;
+var
+  oAxis: TsgcChartAxis;
+begin
+  Result := 0;
+  oAxis := (DoField(aChart, 'FChart').AsObject as TsgcChart).Axes.Find('Y');
+  if oAxis <> nil then
+    Result := oAxis.VisibleMax;
+end;
+
+procedure TsgcTraderUITest.DoFlow14;
+var
+  oBar, oKinds, oActions: TsgcVCLToolbar;
+  oPicker, oRemove: TObject;
+  oIndicators: TsgcTraderChartIndicatorList;
+  i, vPoints, vValid: Integer;
+  vLast, vMin, vMax, vAxisMax: Double;
+  vText: string;
+begin
+  if FStep in [0, 5] then
+    DoFindPanels;
+  oIndicators := DoField(FChart, 'FIndicators')
+    .AsObject as TsgcTraderChartIndicatorList;
+  case FStep of
+    0:
+      begin
+        oBar := DoField(FChart, 'FToolbar').AsObject as TsgcVCLToolbar;
+        FCount := oIndicators.Count;
+        FCount2 := 0;
+        i := DoItemOf(oBar, 'fx');
+        if i < 0 then
+        begin
+          DoFail('no Indicators item: ' + DoCaptions(oBar));
+          Exit;
+        end;
+        oBar.ClickItem(i);
+        DoNext(10000);
+      end;
+    1:
+      begin
+        oPicker := DoField(FChart, 'FPicker').AsObject;
+        if not DoWait((oPicker is TForm) and TForm(oPicker).Visible,
+          'the indicator picker') then
+          Exit;
+        oKinds := DoField(oPicker, 'FKinds').AsObject as TsgcVCLToolbar;
+        oActions := DoField(oPicker, 'FActions').AsObject as TsgcVCLToolbar;
+        i := DoItemOf(oKinds, 'EMA');
+        if (i < 0) or (DoItemOf(oActions, 'Add') < 0) then
+        begin
+          DoFail('no EMA kind or Add action: ' + DoCaptions(oKinds) + ' ' +
+            DoCaptions(oActions));
+          Exit;
+        end;
+        oKinds.ClickItem(i);
+        oActions.ClickItem(DoItemOf(oActions, 'Add'));
+        DoNext(15000);
+      end;
+    2:
+      begin
+        vLast := DoFloat(FChart, 'FLastPrice');
+        vValid := DoIndicatorRange(oIndicators, FCount, vPoints, vMin, vMax);
+        if not DoWait((oIndicators.Count = FCount + 1) and (vValid > 0) and
+          (vLast > 0) and (vMin > vLast * 0.5) and (vMax < vLast * 1.5),
+          Format('the EMA of %s: points=%d valid=%d range %s..%s last=%s',
+          [FChart.Symbol, vPoints, vValid, DoNum(vMin), DoNum(vMax),
+          DoNum(vLast)])) then
+          Exit;
+        FText := FChart.Symbol;
+        FValue := vLast;
+        if StartsText('BTC', FText) then
+          FTarget := 'ETH/USDT'
+        else
+          FTarget := 'BTC/USDT';
+        FData := Format('%s last=%s EMA %s..%s',
+          [FText, DoNum(vLast), DoNum(vMin), DoNum(vMax)]);
+        if not DoCommandKey(CS_TRADER_CMD_PALETTE) then
+        begin
+          DoFail('the palette command has no shortcut');
+          Exit;
+        end;
+        DoNext(10000);
+      end;
+    3:
+      begin
+        if not DoWait(DoPaletteOpen, 'the palette after Ctrl+K') then
+          Exit;
+        DoType(DoPalette.Popup.Edit, Copy(FTarget, 1, 3));
+        DoNext(8000);
+      end;
+    4:
+      begin
+        i := DoResultIndex(FTarget);
+        if i < 0 then
+        begin
+          if GetTickCount64 > FDeadline then
+            DoFail('no ' + FTarget + ' in the palette results: ' +
+              DoResultsText);
+          Exit;
+        end;
+        if not DoPick(i) then
+        begin
+          DoFail('the arrow keys did not select ' + FTarget);
+          Exit;
+        end;
+        DoNext(45000);
+      end;
+    5:
+      begin
+        // the new history is in and drawn: the EMA and the price axis
+        vLast := DoFloat(FChart, 'FLastPrice');
+        vValid := DoIndicatorRange(oIndicators, FCount, vPoints, vMin, vMax);
+        vAxisMax := DoPriceAxisMax(FChart);
+        vText := Format('%s: chart=%s last=%s bars=%d EMA points=%d valid=%d ' +
+          'range %s..%s price axis max=%s', [FTarget, FChart.Symbol,
+          DoNum(vLast), DoBarCount(FChart), vPoints, vValid, DoNum(vMin),
+          DoNum(vMax), DoNum(vAxisMax)]);
+        if not DoWait((FChart.Symbol = FTarget) and DoBool(FChart,
+          'FHasInstrument') and (vLast > 0) and ((vLast < FValue * 0.5) or
+          (vLast > FValue * 2)) and TControl(DoField(FChart, 'FView').AsObject)
+          .Visible and (DoBarCount(FChart) >= 100) and
+          (vPoints = DoBarCount(FChart)) and (vValid > 0) and
+          (vMin > vLast * 0.5) and (vMax < vLast * 1.5) and (vAxisMax > 0) and
+          (vAxisMax < vLast * 2), vText) then
+          Exit;
+        FData := FData + ' -> ' + vText;
+        if FCount2 = 0 then
+        begin
+          // back to the first symbol
+          FCount2 := 1;
+          FValue := vLast;
+          FTarget := FText;
+          FText := FChart.Symbol;
+          if not DoCommandKey(CS_TRADER_CMD_PALETTE) then
+          begin
+            DoFail('the palette command has no shortcut');
+            Exit;
+          end;
+          FStep := 2;
+          DoNext(10000);
+          Exit;
+        end;
+        // the x of the legend removes the EMA
+        oRemove := DoField(oIndicators.Items[FCount], 'FRemove').AsObject;
+        TsgcTraderUITestControl(oRemove).Click;
+        DoNext(10000);
+      end;
+    6:
+      begin
+        if not DoWait(oIndicators.Count = FCount, 'the EMA removed') then
+          Exit;
+        DoPass(FData);
+      end;
+  end;
+end;
+
+{ showcase: SGCTRADER_UITEST_SHOWCASE=<folder> stages the scenes of the
+  product page on the paper broker and captures them from the windows of the
+  app (PaintTo, so no other window is ever in a picture): the still images
+  and the frames of the short recordings as BMP, the frame list with the time
+  and the place of the simulated cursor, and showcase_log.txt with the panel
+  rectangles. The UI test above does not run in this mode (the showcase run
+  sets no SGC_TRADER_UITEST_OUT), and without the variable the showcase is
+  never created }
+
+const
+  CS_SHOW_TICK = 30;
+  CS_SHOW_FRAME_MS = 100;
+  CS_SHOW_TOTAL_MS = 480000;
+  CS_SHOW_END = 1100;
+  // DWMWA_EXTENDED_FRAME_BOUNDS: the visible frame, without the resize border
+  CS_SHOW_DWM_FRAME = 9;
+  CS_SHOW_INDICATORS: array [0 .. 2] of string = ('EMA', 'Bollinger', 'RSI');
+  CS_SHOW_INDICATORS_SHORT: array [0 .. 2] of string = ('EMA', 'BB', 'RSI');
+  CS_SHOW_PRESETS: array [0 .. 1] of string = ('Pro', 'Scalper');
+  CS_SHOW_SYMBOL = 'ETH';
+
+type
+  TsgcTraderUIShowcase = class
+  private
+    FTimer: TTimer;
+    FDir: string;
+    FLog: TStringList;
+    FFrames: TStringList;
+    FStarted: UInt64;
+    FStep: Integer;
+    FWait: UInt64;
+    FDeadline: UInt64;
+    FScene: string;
+    FFrame: Integer;
+    FNextFrame: UInt64;
+    FCursor: TPoint;
+    FCursorShown: Boolean;
+    FPressed: Boolean;
+    FGlideFrom: TPoint;
+    FGlideTo: TPoint;
+    FGlideStart: UInt64;
+    FGlideMs: Integer;
+    FGlideSend: Boolean;
+    FChart: TsgcTraderChartPanel;
+    FBook: TsgcTraderOrderBookPanel;
+    FTrades: TsgcTraderTradesPanel;
+    FWatch: TsgcTraderWatchlistPanel;
+    FEntry: TsgcTraderOrderEntryPanel;
+    FAccount: TsgcTraderAccountPanel;
+    FIndex: Integer;
+    FCount: Integer;
+    FPrice: Double;
+    FTarget: Double;
+    FY1: Integer;
+    FY2: Integer;
+    FP1: Double;
+    FP2: Double;
+    procedure OnTimer(Sender: TObject);
+    procedure DoStep;
+    procedure DoGo(aStep, aMs, aTimeoutMs: Integer);
+    procedure DoAfter(aMs: Integer);
+    function DoUntil(aCond: Boolean; const aWhat: string): Boolean;
+    procedure DoSkip(const aWhy: string);
+    procedure DoNote(const aText: string);
+    procedure DoSave;
+    procedure DoFind;
+    function DoReady: Boolean;
+    function DoView: TWinControl;
+    function DoMainPoint(aControl: TControl; X, Y: Integer): TPoint;
+    function DoViewPoint(X, Y: Integer): TPoint;
+    procedure DoMouse(aMsg: Cardinal; aKeys: Integer; const aPoint: TPoint);
+    procedure DoLeave;
+    procedure DoGlide(const aTo: TPoint; aMs: Integer; aSend: Boolean);
+    procedure DoGlideTick;
+    function DoMapPrices: Boolean;
+    function DoPriceY(aPrice: Double): Integer;
+    function DoYPrice(Y: Integer): Double;
+    function DoClampPrice(aPrice: Double): Double;
+    function DoLinePrice(aPosition: Boolean; aNear: Double): Double;
+    function DoLines: Integer;
+    function DoEntryType(const aCaption: string): Boolean;
+    procedure DoSetEntry(aPrice, aQty: Double);
+    procedure DoFollowOff;
+    procedure DoBuy;
+    function DoEntryMessage: string;
+    procedure DoQueueClick(aBar: TsgcVCLToolbar; aIndex: Integer);
+    procedure DoClickMain(const aItemField: string);
+    procedure DoRect(const aName: string; aControl: TWinControl);
+    procedure DoCapture(const aFile: string; const aExtra: array of HWND;
+    aGrow: Boolean);
+    procedure DoRecord(const aScene: string);
+    procedure DoStopRecord;
+    procedure DoFrame;
+  public
+    constructor Create(const aDir: string);
+    destructor Destroy; override;
+  end;
+
+var
+  GShowcase: TsgcTraderUIShowcase;
+
+function DoFrameOf(aWnd: HWND; out aFrame: TRect): Boolean;
+begin
+  if DwmGetWindowAttribute(aWnd, CS_SHOW_DWM_FRAME, @aFrame, SizeOf(aFrame)) <> S_OK
+  then
+    GetWindowRect(aWnd, aFrame);
+  Result := (aFrame.Width > 0) and (aFrame.Height > 0);
+end;
+
+{ TsgcTraderUIShowcase }
+
+constructor TsgcTraderUIShowcase.Create(const aDir: string);
+begin
+  inherited Create;
+  FDir := ExcludeTrailingPathDelimiter(aDir);
+  ForceDirectories(FDir);
+  FLog := TStringList.Create;
+  FFrames := TStringList.Create;
+  FStep := 100;
+  FTimer := TTimer.Create(nil);
+  FTimer.Interval := CS_SHOW_TICK;
+  FTimer.OnTimer := OnTimer;
+  FTimer.Enabled := True;
+end;
+
+destructor TsgcTraderUIShowcase.Destroy;
+begin
+  GsgcTaskDialogShowHook := nil;
+  FTimer.Free;
+  FFrames.Free;
+  FLog.Free;
+  inherited;
+end;
+
+procedure TsgcTraderUIShowcase.OnTimer(Sender: TObject);
+var
+  vNow: UInt64;
+begin
+  if (DoMain = nil) or not DoMain.Visible then
+    Exit;
+  FTimer.Enabled := False;
+  try
+    try
+      vNow := GetTickCount64;
+      if FStarted = 0 then
+      begin
+        FStarted := vNow;
+        GsgcTaskDialogShowHook := DoAutoAnswer;
+        DoGo(FStep, 1000, 30000);
+        DoNote('showcase start ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+      end;
+      if FGlideMs > 0 then
+        DoGlideTick;
+      if (FScene <> '') and (vNow >= FNextFrame) then
+        DoFrame;
+      if (FStep < CS_SHOW_END) and (vNow - FStarted > CS_SHOW_TOTAL_MS) then
+      begin
+        DoNote('total deadline of the showcase');
+        DoStopRecord;
+        DoGo(CS_SHOW_END, 0, 30000);
+      end;
+      if GetTickCount64 >= FWait then
+        DoStep;
+    except
+      on E: Exception do
+        DoSkip('exception ' + E.ClassName + ': ' + E.Message);
+    end;
+  finally
+    FTimer.Enabled := FStep <= CS_SHOW_END;
+  end;
+end;
+
+procedure TsgcTraderUIShowcase.DoGo(aStep, aMs, aTimeoutMs: Integer);
+begin
+  FStep := aStep;
+  FWait := GetTickCount64 + UInt64(aMs);
+  FDeadline := FWait + UInt64(aTimeoutMs);
+end;
+
+procedure TsgcTraderUIShowcase.DoAfter(aMs: Integer);
+begin
+  DoGo(FStep + 1, aMs, 30000);
+end;
+
+function TsgcTraderUIShowcase.DoUntil(aCond: Boolean;
+const aWhat: string): Boolean;
+begin
+  Result := aCond;
+  if not Result and (GetTickCount64 > FDeadline) then
+    DoSkip('timeout waiting for ' + aWhat);
+end;
+
+procedure TsgcTraderUIShowcase.DoSkip(const aWhy: string);
+var
+  oForm: TForm;
+  oPicker: TObject;
+begin
+  DoNote('SKIP ' + aWhy);
+  DoStopRecord;
+  FGlideMs := 0;
+  if FPressed then
+  begin
+    FPressed := False;
+    ReleaseCapture;
+  end;
+  try
+    DoCapture(Format('%s\skip_%d.bmp', [FDir, FStep]), [], False);
+  except
+    on E: Exception do
+      DoNote('no skip shot: ' + E.Message);
+  end;
+  if DoPalette.Visible then
+    DoPalette.Close;
+  if FChart <> nil then
+  begin
+    oPicker := DoField(FChart, 'FPicker').AsObject;
+    if (oPicker is TForm) and TForm(oPicker).Visible then
+      TForm(oPicker).Close;
+  end;
+  oForm := DoBrokerDialog;
+  if oForm <> nil then
+    oForm.ModalResult := mrCancel;
+  oForm := DoSettingsDialog;
+  if oForm <> nil then
+    oForm.ModalResult := mrCancel;
+  if FStep >= CS_SHOW_END then
+    DoGo(CS_SHOW_END + 1, 0, 30000)
+  else
+    DoGo((FStep div 100 + 1) * 100, 500, 30000);
+end;
+
+procedure TsgcTraderUIShowcase.DoNote(const aText: string);
+begin
+  FLog.Add(Format('%7.1f %4d %s', [(GetTickCount64 - FStarted) / 1000,
+    FStep, aText]));
+  DoSave;
+end;
+
+procedure TsgcTraderUIShowcase.DoSave;
+begin
+  try
+    FLog.SaveToFile(FDir + '\showcase_log.txt');
+  except
+    on EStreamError do;
+  end;
+end;
+
+procedure TsgcTraderUIShowcase.DoFind;
+begin
+  FChart := TsgcTraderChartPanel(DoFindPanel(TsgcTraderChartPanel));
+  FBook := TsgcTraderOrderBookPanel(DoFindPanel(TsgcTraderOrderBookPanel));
+  FTrades := TsgcTraderTradesPanel(DoFindPanel(TsgcTraderTradesPanel));
+  FWatch := TsgcTraderWatchlistPanel(DoFindPanel(TsgcTraderWatchlistPanel));
+  FEntry := TsgcTraderOrderEntryPanel(DoFindPanel(TsgcTraderOrderEntryPanel));
+  FAccount := TsgcTraderAccountPanel(DoFindPanel(TsgcTraderAccountPanel));
+end;
+
+function TsgcTraderUIShowcase.DoReady: Boolean;
+begin
+  DoFind;
+  Result := (FChart <> nil) and DoBool(FChart, 'FHasInstrument') and
+    (DoFloat(FChart, 'FLastPrice') > 0) and (DoBarCount(FChart) >= 3) and
+    (FBook <> nil) and DoBool(FBook, 'FHasBook') and
+    (DoOrd(FBook, 'FBidCount') > 0) and (FTrades <> nil) and
+    (DoGridRows(DoField(FTrades, 'FGrid').AsObject) > 5) and (FWatch <> nil) and
+    DoBool(FWatch, 'FLive') and (FEntry <> nil) and
+    DoBool(FEntry, 'FHasInstrument') and (FAccount <> nil) and
+    DoBool(FAccount, 'FHasAccount');
+end;
+
+function TsgcTraderUIShowcase.DoView: TWinControl;
+begin
+  Result := TWinControl(DoField(FChart, 'FView').AsObject);
+end;
+
+function TsgcTraderUIShowcase.DoMainPoint(aControl: TControl;
+X, Y: Integer): TPoint;
+begin
+  Result := DoMain.ScreenToClient(aControl.ClientToScreen(TPoint.Create(X, Y)));
+end;
+
+function TsgcTraderUIShowcase.DoViewPoint(X, Y: Integer): TPoint;
+begin
+  Result := DoMainPoint(DoView, X, Y);
+end;
+
+// a mouse message to the chart view at aPoint of the main window; a move
+// with no button outside the view is not sent
+procedure TsgcTraderUIShowcase.DoMouse(aMsg: Cardinal; aKeys: Integer;
+const aPoint: TPoint);
+var
+  oView: TWinControl;
+  vPoint: TPoint;
+begin
+  oView := DoView;
+  vPoint := oView.ScreenToClient(DoMain.ClientToScreen(aPoint));
+  if (aMsg = WM_MOUSEMOVE) and not FPressed and not oView.ClientRect.Contains
+    (vPoint) then
+    Exit;
+  SendMessage(oView.Handle, aMsg, WPARAM(aKeys), MakeLParam(Word(vPoint.X),
+    Word(vPoint.Y)));
+end;
+
+procedure TsgcTraderUIShowcase.DoLeave;
+begin
+  if FChart <> nil then
+    DoView.Perform(CM_MOUSELEAVE, 0, 0);
+end;
+
+procedure TsgcTraderUIShowcase.DoGlide(const aTo: TPoint; aMs: Integer;
+aSend: Boolean);
+begin
+  FGlideFrom := FCursor;
+  FGlideTo := aTo;
+  FGlideStart := GetTickCount64;
+  FGlideMs := Max(1, aMs);
+  FGlideSend := aSend;
+  FCursorShown := True;
+end;
+
+procedure TsgcTraderUIShowcase.DoGlideTick;
+var
+  vNow: UInt64;
+  t: Double;
+  vKeys: Integer;
+begin
+  vNow := GetTickCount64;
+  t := (vNow - FGlideStart) / FGlideMs;
+  if t > 1 then
+    t := 1;
+  // ease in and out
+  t := t * t * (3 - 2 * t);
+  FCursor := TPoint.Create(FGlideFrom.X + Round((FGlideTo.X - FGlideFrom.X) *
+    t), FGlideFrom.Y + Round((FGlideTo.Y - FGlideFrom.Y) * t));
+  if FGlideSend then
+  begin
+    vKeys := 0;
+    if FPressed then
+      vKeys := MK_LBUTTON;
+    DoMouse(WM_MOUSEMOVE, vKeys, FCursor);
+  end;
+  if vNow >= FGlideStart + UInt64(FGlideMs) then
+    FGlideMs := 0;
+end;
+
+// two rows of the plot and their prices (the price of the chart menu at
+// that row): the price axis maps a price to a row of the view
+function TsgcTraderUIShowcase.DoMapPrices: Boolean;
+var
+  oView: TWinControl;
+  oMenu: TPopupMenu;
+  Y, n: Integer;
+  vPrice: Double;
+begin
+  oView := DoView;
+  n := 0;
+  Y := oView.Height div 10;
+  while Y < oView.Height div 2 do
+  begin
+    if TsgcTraderUITestChart(FChart).PreparePlotMenu(oView.Width div 2, Y) then
+    begin
+      oMenu := TsgcTraderUITestChart(FChart).PlotMenu;
+      vPrice := 0;
+      if oMenu.Items.Count > 0 then
+        vPrice := DoPriceOf(oMenu.Items[0].Caption);
+      if vPrice > 0 then
+      begin
+        if n = 0 then
+        begin
+          FY1 := Y;
+          FP1 := vPrice;
+        end;
+        FY2 := Y;
+        FP2 := vPrice;
+        Inc(n);
+      end;
+    end;
+    Inc(Y, 8);
+  end;
+  Result := (n >= 2) and (FY2 <> FY1) and (Abs(FP2 - FP1) > 0);
+  if not Result then
+    DoNote(Format('price map: %d points', [n]));
+end;
+
+function TsgcTraderUIShowcase.DoPriceY(aPrice: Double): Integer;
+begin
+  Result := FY1 + Round((aPrice - FP1) * (FY2 - FY1) / (FP2 - FP1));
+end;
+
+function TsgcTraderUIShowcase.DoYPrice(Y: Integer): Double;
+begin
+  Result := RoundTo(FP1 + (Y - FY1) * (FP2 - FP1) / (FY2 - FY1), -2);
+end;
+
+// aPrice, or the price of the nearest row inside the price pane
+function TsgcTraderUIShowcase.DoClampPrice(aPrice: Double): Double;
+var
+  Y, vTop, vBottom: Integer;
+begin
+  Result := aPrice;
+  Y := DoPriceY(aPrice);
+  vTop := 40;
+  vBottom := DoView.Height * 11 div 20;
+  if Y < vTop then
+    Y := vTop
+  else if Y > vBottom then
+    Y := vBottom
+  else
+    Exit;
+  Result := DoYPrice(Y);
+end;
+
+// the price of the position line, or of the order line nearest aNear
+function TsgcTraderUIShowcase.DoLinePrice(aPosition: Boolean;
+aNear: Double): Double;
+var
+  i: Integer;
+  vKey: string;
+  vY: Double;
+begin
+  Result := 0;
+  for i := 0 to FChart.Chart.Drawings.Count - 1 do
+  begin
+    vKey := FChart.Chart.Drawings[i].Key;
+    vY := FChart.Chart.Drawings[i].Y1;
+    if aPosition then
+    begin
+      if sgcTraderChartIsPositionKey(vKey) then
+        Exit(vY);
+    end
+    else if sgcTraderChartIsOrderKey(vKey) and
+      ((Result = 0) or (Abs(vY - aNear) < Abs(Result - aNear))) then
+      Result := vY;
+  end;
+end;
+
+function TsgcTraderUIShowcase.DoLines: Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to FChart.Chart.Drawings.Count - 1 do
+    if sgcTraderChartIsOrderKey(FChart.Chart.Drawings[i].Key) then
+      Inc(Result);
+end;
+
+function TsgcTraderUIShowcase.DoEntryType(const aCaption: string): Boolean;
+var
+  oBar: TsgcVCLToolbar;
+  i: Integer;
+begin
+  oBar := DoField(FEntry, 'FTypeBar').AsObject as TsgcVCLToolbar;
+  i := DoItemOf(oBar, aCaption);
+  Result := i >= 0;
+  if Result then
+    oBar.ClickItem(i)
+  else
+    DoNote('no order type ' + aCaption + ': ' + DoCaptions(oBar));
+end;
+
+procedure TsgcTraderUIShowcase.DoSetEntry(aPrice, aQty: Double);
+begin
+  if aPrice > 0 then
+    DoSetProp(DoField(FEntry, 'FPrice').AsObject, 'Value',
+      TValue.From<Double>(aPrice));
+  DoSetProp(DoField(FEntry, 'FQty').AsObject, 'Value',
+    TValue.From<Double>(aQty));
+end;
+
+// a follow mode would move the typed price: its label turns it off
+procedure TsgcTraderUIShowcase.DoFollowOff;
+var
+  oBox: TWinControl;
+  r: Integer;
+  vText: string;
+begin
+  if DoOrd(FEntry, 'FFollow') > 0 then
+  begin
+    oBox := TWinControl(DoField(FEntry, 'FFollowBox').AsObject);
+    vText := Copy(DoField(FEntry, 'FFollow').ToString, 4, MaxInt);
+    for r := 0 to oBox.ControlCount - 1 do
+      if (oBox.Controls[r] is TLabel) and
+        SameText(TLabel(oBox.Controls[r]).Caption, vText) then
+        TsgcTraderUITestControl(oBox.Controls[r]).Click;
+  end;
+end;
+
+procedure TsgcTraderUIShowcase.DoBuy;
+begin
+  TsgcTraderUITestControl(DoField(FEntry, 'FBuy').AsObject).Click;
+end;
+
+function TsgcTraderUIShowcase.DoEntryMessage: string;
+begin
+  Result := TLabel(DoField(FEntry, 'FMessage').AsObject).Caption;
+end;
+
+// a click that opens a modal dialog runs outside the timer event
+procedure TsgcTraderUIShowcase.DoQueueClick(aBar: TsgcVCLToolbar;
+aIndex: Integer);
+begin
+  TThread.ForceQueue(nil, procedure
+    begin
+      aBar.ClickItem(aIndex);
+    end);
+end;
+
+procedure TsgcTraderUIShowcase.DoClickMain(const aItemField: string);
+begin
+  DoQueueClick(DoField(DoMain, 'FToolbar').AsObject as TsgcVCLToolbar,
+    (DoField(DoMain, aItemField).AsObject as TsgcToolbarItem).Index);
+end;
+
+procedure TsgcTraderUIShowcase.DoRect(const aName: string;
+aControl: TWinControl);
+var
+  vPoint: TPoint;
+begin
+  if (aControl = nil) or not aControl.Showing then
+    DoNote('rect ' + aName + ' none')
+  else
+  begin
+    vPoint := DoMainPoint(aControl, 0, 0);
+    DoNote(Format('rect %s %d %d %d %d', [aName, vPoint.X, vPoint.Y,
+      aControl.Width, aControl.Height]));
+  end;
+end;
+
+// the client area of the main window, with the windows of aExtra painted at
+// their place on screen; aGrow makes the image grow to show all of them.
+// PaintTo, as DoShotOf: the controls paint themselves, so the image needs
+// no compositor (a locked or disconnected session)
+procedure TsgcTraderUIShowcase.DoCapture(const aFile: string;
+const aExtra: array of HWND; aGrow: Boolean);
+var
+  oBmp: TBitmap;
+  oControl: TWinControl;
+  vOrigin: TPoint;
+  vClient, vArea, vFrame: TRect;
+  i: Integer;
+begin
+  vOrigin := DoMain.ClientToScreen(TPoint.Create(0, 0));
+  vClient := Bounds(vOrigin.X, vOrigin.Y, DoMain.ClientWidth,
+    DoMain.ClientHeight);
+  vArea := vClient;
+  if aGrow then
+    for i := 0 to High(aExtra) do
+      if (aExtra[i] <> 0) and IsWindowVisible(aExtra[i]) and
+        DoFrameOf(aExtra[i], vFrame) then
+        vArea := TRect.Union(vArea, vFrame);
+  oBmp := TBitmap.Create;
+  try
+    oBmp.PixelFormat := pf24bit;
+    oBmp.SetSize(vArea.Width, vArea.Height);
+    oBmp.Canvas.Lock;
+    try
+      oBmp.Canvas.Brush.Color := clBlack;
+      oBmp.Canvas.FillRect(Rect(0, 0, vArea.Width, vArea.Height));
+      DoMain.PaintTo(oBmp.Canvas.Handle, vClient.Left - vArea.Left,
+        vClient.Top - vArea.Top);
+      for i := 0 to High(aExtra) do
+      begin
+        oControl := nil;
+        if (aExtra[i] <> 0) and IsWindowVisible(aExtra[i]) then
+          oControl := FindControl(aExtra[i]);
+        if oControl = nil then
+          Continue;
+        vOrigin := oControl.ClientToScreen(TPoint.Create(0, 0));
+        oControl.PaintTo(oBmp.Canvas.Handle, vOrigin.X - vArea.Left,
+          vOrigin.Y - vArea.Top);
+        if aGrow then
+          DoNote(Format('window %s %d %d %d %d %d', [ExtractFileName(aFile), i,
+            vOrigin.X - vArea.Left, vOrigin.Y - vArea.Top, oControl.ClientWidth,
+            oControl.ClientHeight]));
+      end;
+    finally
+      oBmp.Canvas.Unlock;
+    end;
+    oBmp.SaveToFile(aFile);
+  finally
+    oBmp.Free;
+  end;
+end;
+
+procedure TsgcTraderUIShowcase.DoRecord(const aScene: string);
+begin
+  FScene := aScene;
+  FFrame := 0;
+  FNextFrame := 0;
+  FFrames.Clear;
+end;
+
+procedure TsgcTraderUIShowcase.DoStopRecord;
+begin
+  if FScene = '' then
+    Exit;
+  FFrames.SaveToFile(FDir + '\' + FScene + '_frames.txt');
+  DoNote(Format('recorded %s: %d frames', [FScene, FFrame]));
+  FScene := '';
+end;
+
+procedure TsgcTraderUIShowcase.DoFrame;
+var
+  vName: string;
+  vPopup: HWND;
+begin
+  FNextFrame := GetTickCount64 + CS_SHOW_FRAME_MS;
+  vPopup := 0;
+  if DoPalette.Visible and (DoPalette.Popup <> nil) and
+    DoPalette.Popup.HandleAllocated and DoPalette.Popup.Visible then
+    vPopup := DoPalette.Popup.Handle;
+  vName := Format('%s_%.4d.bmp', [FScene, FFrame]);
+  DoCapture(FDir + '\' + vName, [vPopup], False);
+  FFrames.Add(Format('%s %d %d %d %d %d',
+    [vName, Integer(GetTickCount64 - FStarted), FCursor.X, FCursor.Y,
+    Ord(FCursorShown), Ord(FPressed)]));
+  Inc(FFrame);
+end;
+
+{ the scenes, a block of steps each (a skip goes to the next block): 100 the
+  window and the data, 200 indicators, 400 a resting limit order and the hero image, 500
+  the chart trading recording, 600 the live market recording, 700 the
+  Brokers page, 800 the light theme, 900 the palette recording, 1000 the
+  Pro and Scalper presets }
+
+procedure TsgcTraderUIShowcase.DoStep;
+var
+  oBar, oKinds, oActions: TsgcVCLToolbar;
+  oPicker: TObject;
+  oIndicators: TsgcTraderChartIndicatorList;
+  oDialog, oBroker: TForm;
+  oEdit: TsgcVCLLookupEdit;
+  oPopup: TWinControl;
+  oControl: TControl;
+  vLast: Double;
+  i, vX: Integer;
+begin
+  case FStep of
+    100:
+      begin
+        DoNote(Format('work area %dx%d', [Screen.WorkAreaWidth,
+          Screen.WorkAreaHeight]));
+        DoMain.WindowState := wsNormal;
+        DoMain.SetBounds(Screen.WorkAreaLeft + Max(0,
+          (Screen.WorkAreaWidth - 1600) div 2), Screen.WorkAreaTop + Max(0,
+          (Screen.WorkAreaHeight - 900) div 2), Min(1600, Screen.WorkAreaWidth),
+          Min(900, Screen.WorkAreaHeight));
+        DoGo(101, 2000, 150000);
+      end;
+    101:
+      begin
+        if not DoUntil(DoReady, 'the panel data') then
+          Exit;
+        DoNote(Format('ready: window %dx%d client %dx%d chart %s last %s',
+          [DoMain.Width, DoMain.Height, DoMain.ClientWidth, DoMain.ClientHeight,
+          FChart.Symbol, DoNum(DoFloat(FChart, 'FLastPrice'))]));
+        oBar := DoField(FChart, 'FToolbar').AsObject as TsgcVCLToolbar;
+        i := DoItemOf(oBar, '15m');
+        if i >= 0 then
+          oBar.ClickItem(i);
+        FIndex := 0;
+        DoGo(200, 3000, 30000);
+      end;
+    200:
+      begin
+        DoFind;
+        if not DoUntil(DoBool(FChart, 'FHasInstrument') and
+          (DoBarCount(FChart) >= 3), 'the 15m candles') then
+          Exit;
+        oIndicators := DoField(FChart, 'FIndicators')
+          .AsObject as TsgcTraderChartIndicatorList;
+        FCount := oIndicators.Count;
+        if FIndex = 0 then
+          DoNote('indicators before: ' + IntToStr(FCount));
+        oBar := DoField(FChart, 'FToolbar').AsObject as TsgcVCLToolbar;
+        i := DoItemOf(oBar, 'fx');
+        if i < 0 then
+        begin
+          DoSkip('no fx item: ' + DoCaptions(oBar));
+          Exit;
+        end;
+        oBar.ClickItem(i);
+        DoAfter(400);
+      end;
+    201:
+      begin
+        oPicker := DoField(FChart, 'FPicker').AsObject;
+        if not DoUntil((oPicker is TForm) and TForm(oPicker).Visible,
+          'the indicator picker') then
+          Exit;
+        oKinds := DoField(oPicker, 'FKinds').AsObject as TsgcVCLToolbar;
+        oActions := DoField(oPicker, 'FActions').AsObject as TsgcVCLToolbar;
+        i := DoItemOf(oKinds, CS_SHOW_INDICATORS[FIndex]);
+        if i < 0 then
+          i := DoItemOf(oKinds, CS_SHOW_INDICATORS_SHORT[FIndex]);
+        if (i < 0) or (DoItemOf(oActions, 'Add') < 0) then
+        begin
+          DoSkip('no ' + CS_SHOW_INDICATORS[FIndex] + ': ' + DoCaptions(oKinds)
+            + DoCaptions(oActions));
+          Exit;
+        end;
+        oKinds.ClickItem(i);
+        oActions.ClickItem(DoItemOf(oActions, 'Add'));
+        DoAfter(400);
+      end;
+    202:
+      begin
+        oIndicators := DoField(FChart, 'FIndicators')
+          .AsObject as TsgcTraderChartIndicatorList;
+        if not DoUntil(oIndicators.Count = FCount + 1,
+          CS_SHOW_INDICATORS[FIndex]) then
+          Exit;
+        Inc(FIndex);
+        if FIndex <= High(CS_SHOW_INDICATORS) then
+          DoGo(200, 400, 30000)
+        else
+          DoGo(400, 500, 30000);
+      end;
+    400:
+      begin
+        DoFind;
+        if not DoEntryType('Limit') then
+        begin
+          DoSkip('no Limit type');
+          Exit;
+        end;
+        DoAfter(500);
+      end;
+    401:
+      begin
+        DoFollowOff;
+        if not DoMapPrices then
+        begin
+          DoSkip('no price map');
+          Exit;
+        end;
+        FTarget := RoundTo(DoClampPrice(DoFloat(FChart, 'FLastPrice') *
+          0.985), -2);
+        DoSetEntry(FTarget, Floor(1000 / FTarget * 10000) / 10000);
+        DoAfter(500);
+      end;
+    402:
+      begin
+        FCount := DoLines;
+        DoBuy;
+        DoAfter(500);
+      end;
+    403:
+      begin
+        if not DoUntil(DoLines > FCount, 'the limit order line, message="' +
+          DoEntryMessage + '"') then
+          Exit;
+        DoLeave;
+        DoAfter(6000);
+      end;
+    404:
+      begin
+        DoFind;
+        DoCapture(FDir + '\hero.bmp', [], False);
+        DoRect('chart', FChart);
+        DoRect('book', FBook);
+        DoRect('trades', FTrades);
+        DoRect('watch', FWatch);
+        DoRect('entry', FEntry);
+        DoRect('account', FAccount);
+        DoGo(500, 300, 30000);
+      end;
+    500:
+      begin
+        DoFind;
+        if not DoMapPrices then
+        begin
+          DoSkip('no price map');
+          Exit;
+        end;
+        vLast := DoFloat(FChart, 'FLastPrice');
+        // a buy limit below the last price, dragged about 110 pixels down
+        vX := DoPriceY(vLast);
+        FPrice := DoClampPrice(vLast * 0.9965);
+        if DoPriceY(FPrice) < vX + 30 then
+          FPrice := DoYPrice(vX + 30);
+        FTarget := DoYPrice(Min(DoPriceY(FPrice) + 110,
+          DoView.Height * 11 div 20));
+        FCount := DoLines;
+        FCursor := DoViewPoint(DoView.Width * 3 div 4, DoView.Height div 5);
+        FCursorShown := True;
+        DoRecord('chart');
+        DoAfter(400);
+      end;
+    501:
+      begin
+        DoGlide(DoViewPoint(DoView.Width * 2 div 5, DoPriceY(FPrice)),
+          700, True);
+        DoAfter(850);
+      end;
+    502:
+      begin
+        // Ctrl+click on the plot: the order entry takes the request
+        DoMouse(WM_LBUTTONDOWN, MK_LBUTTON or MK_CONTROL, FCursor);
+        FPressed := True;
+        DoAfter(150);
+      end;
+    503:
+      begin
+        DoMouse(WM_LBUTTONUP, MK_CONTROL, FCursor);
+        FPressed := False;
+        DoAfter(700);
+      end;
+    504:
+      begin
+        DoNote(Format('Ctrl+click: entry type=%s side=%s price=%s',
+          [DoField(FEntry, 'FOrderType').ToString, DoField(FEntry,
+          'FSide').ToString, DoNum(DoNumber(DoProp(DoField(FEntry,
+          'FPrice').AsObject, 'Value')))]));
+        DoLeave;
+        oControl := TControl(DoField(FEntry, 'FBuy').AsObject);
+        DoGlide(DoMainPoint(oControl, oControl.Width div 2,
+          oControl.Height div 2), 700, False);
+        DoAfter(850);
+      end;
+    505:
+      begin
+        FPressed := True;
+        DoAfter(150);
+      end;
+    506:
+      begin
+        FPressed := False;
+        DoBuy;
+        DoAfter(300);
+      end;
+    507:
+      begin
+        if not DoUntil(DoLines > FCount, 'the chart order line, message="' +
+          DoEntryMessage + '"') then
+          Exit;
+        FPrice := DoLinePrice(False, FPrice);
+        if not DoMapPrices then
+        begin
+          DoSkip('no price map');
+          Exit;
+        end;
+        DoGlide(DoViewPoint(DoView.Width * 2 div 5, DoPriceY(FPrice)),
+          700, True);
+        DoAfter(850);
+      end;
+    508:
+      begin
+        DoMouse(WM_LBUTTONDOWN, MK_LBUTTON, FCursor);
+        FPressed := True;
+        DoAfter(250);
+      end;
+    509:
+      begin
+        DoGlide(DoViewPoint(DoView.Width * 2 div 5, DoPriceY(FTarget)),
+          1100, True);
+        DoAfter(1250);
+      end;
+    510:
+      begin
+        DoMouse(WM_LBUTTONUP, 0, FCursor);
+        FPressed := False;
+        DoAfter(300);
+      end;
+    511:
+      begin
+        if not DoUntil(Abs(DoLinePrice(False, FTarget) - FTarget) < FTarget *
+          0.0005, 'the amend to ' + DoNum(FTarget)) then
+          Exit;
+        DoNote(Format('amended %s -> %s', [DoNum(FPrice),
+          DoNum(DoLinePrice(False, FTarget))]));
+        DoAfter(1300);
+      end;
+    512:
+      begin
+        DoStopRecord;
+        DoLeave;
+        FCursorShown := False;
+        DoGo(600, 500, 30000);
+      end;
+    600:
+      begin
+        DoFind;
+        DoLeave;
+        DoRect('book', FBook);
+        DoRect('trades', FTrades);
+        DoRecord('live');
+        DoAfter(5500);
+      end;
+    601:
+      begin
+        DoStopRecord;
+        DoGo(700, 300, 30000);
+      end;
+    700:
+      begin
+        DoClickMain('FSettingsItem');
+        DoAfter(400);
+      end;
+    701:
+      begin
+        oDialog := DoSettingsDialog;
+        if not DoUntil(oDialog <> nil, 'the settings dialog') then
+          Exit;
+        TsgcTraderSettingsDialog(oDialog).SelectPage(tspBrokers);
+        oBar := DoFindBar(oDialog, 'Add...');
+        if oBar = nil then
+        begin
+          DoSkip('no Add... button on the Brokers page');
+          Exit;
+        end;
+        DoQueueClick(oBar, DoItemOf(oBar, 'Add...'));
+        DoAfter(400);
+      end;
+    702:
+      begin
+        oBroker := DoBrokerDialog;
+        oEdit := nil;
+        if oBroker <> nil then
+          oEdit := DoField(oBroker, 'FBroker').AsObject as TsgcVCLLookupEdit;
+        if not DoUntil((oEdit <> nil) and oEdit.Showing,
+          'the Add broker profile dialog') then
+          Exit;
+        oEdit.DroppedDown := True;
+        DoAfter(1000);
+      end;
+    703:
+      begin
+        oDialog := DoSettingsDialog;
+        oBroker := DoBrokerDialog;
+        if (oDialog = nil) or (oBroker = nil) then
+        begin
+          DoSkip('the dialogs closed');
+          Exit;
+        end;
+        oEdit := DoField(oBroker, 'FBroker').AsObject as TsgcVCLLookupEdit;
+        oPopup := nil;
+        if oEdit.DroppedDown and (TObject(oEdit.Popup) is TWinControl) and
+          TWinControl(oEdit.Popup).HandleAllocated and TWinControl(oEdit.Popup).Visible
+        then
+          oPopup := TWinControl(oEdit.Popup);
+        if oPopup <> nil then
+          DoCapture(FDir + '\brokers.bmp', [oDialog.Handle, oBroker.Handle,
+            oPopup.Handle], True)
+        else
+          DoCapture(FDir + '\brokers.bmp',
+            [oDialog.Handle, oBroker.Handle], True);
+        oEdit.DroppedDown := False;
+        oBroker.ModalResult := mrCancel;
+        DoAfter(400);
+      end;
+    704:
+      begin
+        if not DoUntil(DoBrokerDialog = nil, 'the Add dialog to close') then
+          Exit;
+        oDialog := DoSettingsDialog;
+        if oDialog <> nil then
+        begin
+          oBar := DoField(oDialog, 'FButtons').AsObject as TsgcVCLToolbar;
+          if DoItemOf(oBar, 'Cancel') >= 0 then
+            oBar.ClickItem(DoItemOf(oBar, 'Cancel'))
+          else
+            oDialog.ModalResult := mrCancel;
+        end;
+        DoAfter(400);
+      end;
+    705:
+      begin
+        if not DoUntil(DoSettingsDialog = nil, 'the settings dialog to close')
+        then
+          Exit;
+        DoGo(800, 500, 30000);
+      end;
+    800, 803:
+      begin
+        DoClickMain('FSettingsItem');
+        DoAfter(400);
+      end;
+    801, 804:
+      begin
+        oDialog := DoSettingsDialog;
+        if not DoUntil(oDialog <> nil, 'the settings dialog') then
+          Exit;
+        // Dark is item 0, Light item 1
+        DoSetProp(DoField(oDialog, 'FTheme').AsObject, 'ItemIndex',
+          TValue.From<Integer>(IfThen(FStep = 801, 1, 0)));
+        oBar := DoField(oDialog, 'FButtons').AsObject as TsgcVCLToolbar;
+        if DoItemOf(oBar, 'OK') < 0 then
+        begin
+          DoSkip('no OK button: ' + DoCaptions(oBar));
+          Exit;
+        end;
+        oBar.ClickItem(DoItemOf(oBar, 'OK'));
+        DoAfter(400);
+      end;
+    802:
+      begin
+        if not DoUntil(not DoBool(DoMain, 'FDark') and (DoSettingsDialog = nil),
+          'the light theme') then
+          Exit;
+        DoGo(810, 2500, 30000);
+      end;
+    810:
+      begin
+        DoCapture(FDir + '\light.bmp', [], False);
+        DoGo(803, 300, 30000);
+      end;
+    805:
+      begin
+        if not DoUntil(DoBool(DoMain, 'FDark') and (DoSettingsDialog = nil),
+          'the dark theme') then
+          Exit;
+        DoGo(900, 1500, 30000);
+      end;
+    900:
+      begin
+        DoLeave;
+        FCursorShown := False;
+        DoRecord('palette');
+        DoAfter(700);
+      end;
+    901:
+      begin
+        if not DoCommandKey(CS_TRADER_CMD_PALETTE) then
+        begin
+          DoSkip('the palette command has no shortcut');
+          Exit;
+        end;
+        FIndex := 1;
+        DoAfter(500);
+      end;
+    902:
+      begin
+        if not DoUntil(DoPaletteOpen, 'the palette') then
+          Exit;
+        DoType(DoPalette.Popup.Edit, CS_SHOW_SYMBOL[FIndex]);
+        Inc(FIndex);
+        if FIndex <= Length(CS_SHOW_SYMBOL) then
+          DoGo(902, 300, 30000)
+        else
+          DoAfter(1000);
+      end;
+    903:
+      begin
+        i := DoResultIndex(CS_SHOW_SYMBOL + '/USDT');
+        if not DoUntil(i >= 0, CS_SHOW_SYMBOL + '/USDT in ' + DoResultsText)
+        then
+          Exit;
+        if not DoPick(i) then
+        begin
+          DoSkip('the arrow keys did not select ' + CS_SHOW_SYMBOL);
+          Exit;
+        end;
+        DoAfter(300);
+      end;
+    904:
+      begin
+        DoFind;
+        if not DoUntil((FChart.Symbol = CS_SHOW_SYMBOL + '/USDT') and
+          DoBool(FChart, 'FHasInstrument') and (DoBarCount(FChart) >= 3),
+          'the chart of ' + CS_SHOW_SYMBOL) then
+          Exit;
+        DoAfter(1800);
+      end;
+    905:
+      begin
+        DoStopRecord;
+        FIndex := 0;
+        DoGo(1000, 500, 30000);
+      end;
+    1000:
+      begin
+        if not DoCommandKey(CS_TRADER_CMD_PALETTE) then
+        begin
+          DoSkip('the palette command has no shortcut');
+          Exit;
+        end;
+        DoAfter(500);
+      end;
+    1001:
+      begin
+        if not DoUntil(DoPaletteOpen, 'the palette') then
+          Exit;
+        DoType(DoPalette.Popup.Edit, CS_SHOW_PRESETS[FIndex]);
+        DoAfter(600);
+      end;
+    1002:
+      begin
+        i := DoResultIndex('Workspace: ' + CS_SHOW_PRESETS[FIndex]);
+        if not DoUntil(i >= 0, 'Workspace: ' + CS_SHOW_PRESETS[FIndex] + ' in '
+          + DoResultsText) then
+          Exit;
+        if not DoPick(i) then
+        begin
+          DoSkip('the arrow keys did not select ' + CS_SHOW_PRESETS[FIndex]);
+          Exit;
+        end;
+        DoAfter(500);
+      end;
+    1003:
+      begin
+        if not DoUntil(SameText(DoField(DoMain, 'FPreset').ToString,
+          'tp' + CS_SHOW_PRESETS[FIndex]), 'the preset ' + CS_SHOW_PRESETS
+          [FIndex]) then
+          Exit;
+        DoAfter(1500);
+      end;
+    1004:
+      begin
+        DoFind;
+        if (FBook <> nil) and (FIndex = 0) then
+          FBook.View := obvDom;
+        DoAfter(4000);
+      end;
+    1005:
+      begin
+        DoFind;
+        DoCapture(Format('%s\workspace-%s.bmp',
+          [FDir, LowerCase(CS_SHOW_PRESETS[FIndex])]), [], False);
+        DoRect('book', FBook);
+        DoRect('trades', FTrades);
+        DoRect('chart', FChart);
+        Inc(FIndex);
+        if FIndex <= High(CS_SHOW_PRESETS) then
+          DoGo(1000, 500, 30000)
+        else
+          DoGo(CS_SHOW_END, 500, 30000);
+      end;
+    CS_SHOW_END:
+      begin
+        DoNote('showcase done');
+        FileClose(FileCreate(FDir + '\showcase_closing.txt'));
+        FStep := CS_SHOW_END + 1;
+        PostMessage(DoMain.Handle, WM_CLOSE, 0, 0);
+      end;
+  end;
+end;
+
 initialization
 
 // the uitest build reports leaks: the run script sees the report window
 ReportMemoryLeaksOnShutdown := True;
 GTest := TsgcTraderUITest.Create;
+if GetEnvironmentVariable('SGCTRADER_UITEST_SHOWCASE') <> '' then
+  GShowcase := TsgcTraderUIShowcase.Create
+    (GetEnvironmentVariable('SGCTRADER_UITEST_SHOWCASE'));
 
 finalization
 
+FreeAndNil(GShowcase);
 FreeAndNil(GTest);
 
 end.

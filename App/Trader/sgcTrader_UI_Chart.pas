@@ -1150,6 +1150,9 @@ begin
     // the market bars: the Source of the volume and the indicators
     FCandle.OHLCBuffer.AppendBatch(vX, vO, vH, vL, vC, vV);
     FCandle.Changed;
+    // the indicators see appended or updated bars by their times, and the
+    // bars of another symbol have the same times: compute them in full
+    FIndicators.Recalculate;
     if FChartType = tctOHLC then
     begin
       FOHLC.OHLCBuffer.AppendBatch(vX, vO, vH, vL, vC, vV);

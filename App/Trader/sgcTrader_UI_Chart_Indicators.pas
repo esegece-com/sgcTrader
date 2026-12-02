@@ -81,6 +81,9 @@ type
       out aReason: string): Boolean;
     procedure Delete(aIndex: Integer);
     procedure Clear;
+    { every indicator computed in full on the next render: the bars of the
+      source were replaced (another symbol or interval) }
+    procedure Recalculate;
     function Indicators: TsgcTraderChartIndicators;
     { the label format of the price axis, for the MACD and ATR axes }
     procedure SetPriceMask(const aMask: string);
@@ -446,6 +449,14 @@ procedure TsgcTraderChartIndicatorList.Clear;
 begin
   while FItems.Count > 0 do
     Delete(FItems.Count - 1);
+end;
+
+procedure TsgcTraderChartIndicatorList.Recalculate;
+var
+  i: Integer;
+begin
+  for i := 0 to FItems.Count - 1 do
+    FItems[i].FSeries.Recalculate;
 end;
 
 procedure TsgcTraderChartIndicatorList.OnRemoveClick(Sender: TObject);
