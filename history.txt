@@ -20,3 +20,4 @@ Versions
  [+] : Order book with depth chart and DOM ladder, trades, watchlist, order entry and account panels in a dockable workspace with Classic, Pro, Scalper and Futures presets.
  [+] : Risk limits, confirmations, a double submit lock and Lock trading; API keys are kept only in the Windows Credential Manager.
  [+] : Command palette (Ctrl+K) and configurable hotkeys, including Buy at ask, Sell at bid, Cancel all orders and Flatten position.
+ [*] : Chart: switching the symbol or the interval of a chart with indicators no longer keeps the indicator values of the old symbol.
