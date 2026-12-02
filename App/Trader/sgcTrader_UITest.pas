@@ -28,16 +28,19 @@ interface
 implementation
 
 uses
-  Winapi.Windows, Winapi.Messages, Winapi.DwmApi, System.SysUtils,
+  Winapi.Windows, Winapi.Messages, Winapi.DwmApi, Winapi.MMSystem,
+  System.SysUtils,
   System.Classes,
   System.TypInfo, System.Rtti, System.Math, System.StrUtils, System.UITypes,
-  System.Generics.Collections, Vcl.Forms, Vcl.Graphics, Vcl.Controls,
+  System.Generics.Collections, System.Diagnostics, Vcl.Forms, Vcl.Graphics,
+  Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus, Vcl.Imaging.pngimage,
   // sgc
   sgcNavigation_Dialog, sgcNavigation_Dock, sgcNavigation_Dock_VCL,
   sgcNavigation_Palette, sgcNavigation_Palette_VCL,
   sgcToolbar_Model, sgcToolbar_VCL, sgcGrid_Columns, sgcGrid_VCL,
-  sgcCharts_Axis, sgcCharts_Chart, sgcCharts_Series_Financial,
+  sgcCharts_Axis, sgcCharts_Chart, sgcCharts_Drawing,
+  sgcCharts_Series_Financial,
   sgcEditors_VCL, sgcEditors_VCL_Lookup, sgcTrader_Types, sgcTrader_Credentials,
   sgcTrader_Hub, sgcTrader_UI_Panel, sgcTrader_UI_Chart,
   sgcTrader_UI_Chart_Orders, sgcTrader_UI_Chart_Indicators,
@@ -2195,6 +2198,14 @@ const
   CS_SHOW_INDICATORS_SHORT: array [0 .. 2] of string = ('EMA', 'BB', 'RSI');
   CS_SHOW_PRESETS: array [0 .. 1] of string = ('Pro', 'Scalper');
   CS_SHOW_SYMBOL = 'ETH';
+  // video mode (SGCTRADER_UITEST_SHOWCASE_VIDEO=1): a frame every 33 ms of a
+  // 1920x1080 client, with every visible window of the app painted in it
+  CS_SHOW_VIDEO_FRAME_MS = 33;
+  CS_SHOW_VIDEO_TICK = 5;
+  CS_SHOW_VIDEO_WIDTH = 1920;
+  CS_SHOW_VIDEO_HEIGHT = 1080;
+  CS_SHOW_VIDEO_PRESETS: array [0 .. 2] of string = ('Pro', 'Scalper',
+    'Classic');
 
 type
   TsgcTraderUIShowcase = class
@@ -2232,6 +2243,12 @@ type
     FY2: Integer;
     FP1: Double;
     FP2: Double;
+    FVideo: Boolean;
+    FPeriod: Boolean;
+    FClock: TStopwatch;
+    FClockBase: Int64;
+    FItem: Integer;
+    FMainProc: TWndMethod;
     procedure OnTimer(Sender: TObject);
     procedure DoStep;
     procedure DoGo(aStep, aMs, aTimeoutMs: Integer);
@@ -2268,6 +2285,10 @@ type
     procedure DoRecord(const aScene: string);
     procedure DoStopRecord;
     procedure DoFrame;
+    function DoElapsed: UInt64;
+    procedure DoMainProc(var aMessage: TMessage);
+    function DoItemCenter(aBar: TsgcVCLToolbar; aIndex: Integer): TPoint;
+    function DoCancelBox(out aPoint: TPoint): Boolean;
   public
     constructor Create(const aDir: string);
     destructor Destroy; override;
@@ -2275,6 +2296,15 @@ type
 
 var
   GShowcase: TsgcTraderUIShowcase;
+  GShowWindows: array of HWND;
+
+  // EnumThreadWindows: the top level windows of the thread, top first
+function DoCollectWindow(aWnd: HWND; aParam: LPARAM): BOOL; stdcall;
+begin
+  SetLength(GShowWindows, Length(GShowWindows) + 1);
+  GShowWindows[High(GShowWindows)] := aWnd;
+  Result := True;
+end;
 
 function DoFrameOf(aWnd: HWND; out aFrame: TRect): Boolean;
 begin
@@ -2294,8 +2324,12 @@ begin
   FLog := TStringList.Create;
   FFrames := TStringList.Create;
   FStep := 100;
+  FVideo := GetEnvironmentVariable('SGCTRADER_UITEST_SHOWCASE_VIDEO') = '1';
+  FClock := TStopwatch.StartNew;
+  if FVideo then
+    FPeriod := timeBeginPeriod(1) = TIMERR_NOERROR;
   FTimer := TTimer.Create(nil);
-  FTimer.Interval := CS_SHOW_TICK;
+  FTimer.Interval := IfThen(FVideo, CS_SHOW_VIDEO_TICK, CS_SHOW_TICK);
   FTimer.OnTimer := OnTimer;
   FTimer.Enabled := True;
 end;
@@ -2303,6 +2337,8 @@ end;
 destructor TsgcTraderUIShowcase.Destroy;
 begin
   GsgcTaskDialogShowHook := nil;
+  if FPeriod then
+    timeEndPeriod(1);
   FTimer.Free;
   FFrames.Free;
   FLog.Free;
@@ -2322,13 +2358,14 @@ begin
       if FStarted = 0 then
       begin
         FStarted := vNow;
+        FClockBase := FClock.ElapsedMilliseconds;
         GsgcTaskDialogShowHook := DoAutoAnswer;
         DoGo(FStep, 1000, 30000);
         DoNote('showcase start ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
       end;
       if FGlideMs > 0 then
         DoGlideTick;
-      if (FScene <> '') and (vNow >= FNextFrame) then
+      if (FScene <> '') and (DoElapsed >= FNextFrame) then
         DoFrame;
       if (FStep < CS_SHOW_END) and (vNow - FStarted > CS_SHOW_TOTAL_MS) then
       begin
@@ -2408,8 +2445,7 @@ end;
 
 procedure TsgcTraderUIShowcase.DoNote(const aText: string);
 begin
-  FLog.Add(Format('%7.1f %4d %s', [(GetTickCount64 - FStarted) / 1000,
-    FStep, aText]));
+  FLog.Add(Format('%7.1f %4d %s', [DoElapsed / 1000, FStep, aText]));
   DoSave;
 end;
 
@@ -2489,7 +2525,7 @@ aSend: Boolean);
 begin
   FGlideFrom := FCursor;
   FGlideTo := aTo;
-  FGlideStart := GetTickCount64;
+  FGlideStart := DoElapsed;
   FGlideMs := Max(1, aMs);
   FGlideSend := aSend;
   FCursorShown := True;
@@ -2501,7 +2537,7 @@ var
   t: Double;
   vKeys: Integer;
 begin
-  vNow := GetTickCount64;
+  vNow := DoElapsed;
   t := (vNow - FGlideStart) / FGlideMs;
   if t > 1 then
     t := 1;
@@ -2780,18 +2816,141 @@ procedure TsgcTraderUIShowcase.DoFrame;
 var
   vName: string;
   vPopup: HWND;
+  vNow, vTime: UInt64;
+  vExtra: TArray<HWND>;
+  i: Integer;
 begin
-  FNextFrame := GetTickCount64 + CS_SHOW_FRAME_MS;
-  vPopup := 0;
-  if DoPalette.Visible and (DoPalette.Popup <> nil) and
-    DoPalette.Popup.HandleAllocated and DoPalette.Popup.Visible then
-    vPopup := DoPalette.Popup.Handle;
+  vNow := DoElapsed;
+  if FVideo then
+  begin
+    // a steady cadence; a late frame is taken at once, never in a burst
+    if FNextFrame = 0 then
+      FNextFrame := vNow;
+    Inc(FNextFrame, CS_SHOW_VIDEO_FRAME_MS);
+    if FNextFrame < vNow then
+      FNextFrame := vNow;
+  end
+  else
+    FNextFrame := vNow + CS_SHOW_FRAME_MS;
   vName := Format('%s_%.4d.bmp', [FScene, FFrame]);
-  DoCapture(FDir + '\' + vName, [vPopup], False);
-  FFrames.Add(Format('%s %d %d %d %d %d',
-    [vName, Integer(GetTickCount64 - FStarted), FCursor.X, FCursor.Y,
-    Ord(FCursorShown), Ord(FPressed)]));
+  if FVideo then
+  begin
+    // every visible window of the app (dialogs, pickers, popups, toasts),
+    // bottom first, clipped to the client of the main window
+    SetLength(GShowWindows, 0);
+    EnumThreadWindows(GetCurrentThreadId, @DoCollectWindow, 0);
+    for i := High(GShowWindows) downto 0 do
+      if (GShowWindows[i] <> DoMain.Handle) and IsWindowVisible(GShowWindows[i])
+        and (FindControl(GShowWindows[i]) <> nil) then
+      begin
+        SetLength(vExtra, Length(vExtra) + 1);
+        vExtra[High(vExtra)] := GShowWindows[i];
+      end;
+    DoCapture(FDir + '\' + vName, vExtra, False);
+    vTime := vNow;
+  end
+  else
+  begin
+    vPopup := 0;
+    if DoPalette.Visible and (DoPalette.Popup <> nil) and
+      DoPalette.Popup.HandleAllocated and DoPalette.Popup.Visible then
+      vPopup := DoPalette.Popup.Handle;
+    DoCapture(FDir + '\' + vName, [vPopup], False);
+    vTime := DoElapsed;
+  end;
+  FFrames.Add(Format('%s %d %d %d %d %d', [vName, Integer(vTime), FCursor.X,
+    FCursor.Y, Ord(FCursorShown), Ord(FPressed)]));
   Inc(FFrame);
+end;
+
+// ms since the start of the showcase; the video mode reads the performance
+// counter, finer than the tick count
+function TsgcTraderUIShowcase.DoElapsed: UInt64;
+begin
+  if FVideo then
+    Result := UInt64(Max(Int64(0), FClock.ElapsedMilliseconds - FClockBase))
+  else
+    Result := GetTickCount64 - FStarted;
+end;
+
+// video mode: the main window may grow past the screen (a 1920x1080 client)
+procedure TsgcTraderUIShowcase.DoMainProc(var aMessage: TMessage);
+var
+  vInfo: PMinMaxInfo;
+begin
+  FMainProc(aMessage);
+  if aMessage.Msg = WM_GETMINMAXINFO then
+  begin
+    vInfo := PMinMaxInfo(aMessage.LPARAM);
+    vInfo.ptMaxTrackSize := TPoint.Create(4096, 4096);
+  end;
+end;
+
+// the centre of an item of aBar in the main window
+function TsgcTraderUIShowcase.DoItemCenter(aBar: TsgcVCLToolbar;
+aIndex: Integer): TPoint;
+var
+  vRect: TRect;
+begin
+  vRect := aBar.ItemRect(aIndex);
+  if vRect.IsEmpty then
+    vRect := aBar.ClientRect;
+  Result := DoMainPoint(aBar, vRect.CenterPoint.X, vRect.CenterPoint.Y);
+end;
+
+// the cancel box of the order line nearest FTarget, found with the hit test
+// of the chart on the rows around the line
+function TsgcTraderUIShowcase.DoCancelBox(out aPoint: TPoint): Boolean;
+var
+  oDrawings: TsgcChartDrawings;
+  vPart: TsgcChartDrawingPart;
+  i, vIdx, X, Y, vY, n, vL, vT, vR, vB: Integer;
+  vBest: Double;
+begin
+  Result := False;
+  aPoint := TPoint.Create(0, 0);
+  oDrawings := FChart.Chart.Drawings;
+  vIdx := -1;
+  vBest := 0;
+  for i := 0 to oDrawings.Count - 1 do
+    if sgcTraderChartIsOrderKey(oDrawings[i].Key) and
+      ((vIdx < 0) or (Abs(oDrawings[i].Y1 - FTarget) < vBest)) then
+    begin
+      vIdx := i;
+      vBest := Abs(oDrawings[i].Y1 - FTarget);
+    end;
+  if vIdx < 0 then
+    Exit;
+  vY := DoPriceY(oDrawings[vIdx].Y1);
+  n := 0;
+  vL := MaxInt;
+  vT := MaxInt;
+  vR := -1;
+  vB := -1;
+  Y := Max(0, vY - 16);
+  while Y <= Min(DoView.Height - 1, vY + 16) do
+  begin
+    X := 0;
+    while X < DoView.Width do
+    begin
+      if (oDrawings.HitTestPart(FChart.Chart.PlotX(X, Y), Y, vPart) = vIdx) and
+        (vPart = cdpCancel) then
+      begin
+        vL := Min(vL, X);
+        vT := Min(vT, Y);
+        vR := Max(vR, X);
+        vB := Max(vB, Y);
+        Inc(n);
+      end;
+      Inc(X, 2);
+    end;
+    Inc(Y, 2);
+  end;
+  Result := n > 0;
+  DoNote(Format('cancel box: line %d row %d hits %d box %d %d %d %d',
+    [vIdx, vY, n, vL, vT, vR, vB]));
+  if Result then
+    aPoint := DoViewPoint((vL + vR) div 2, (vT + vB) div 2);
 end;
 
 { the scenes, a block of steps each (a skip goes to the next block): 100 the
@@ -2811,6 +2970,7 @@ var
   oControl: TControl;
   vLast: Double;
   i, vX: Integer;
+  vPoint: TPoint;
 begin
   case FStep of
     100:
@@ -2818,10 +2978,26 @@ begin
         DoNote(Format('work area %dx%d', [Screen.WorkAreaWidth,
           Screen.WorkAreaHeight]));
         DoMain.WindowState := wsNormal;
-        DoMain.SetBounds(Screen.WorkAreaLeft + Max(0,
-          (Screen.WorkAreaWidth - 1600) div 2), Screen.WorkAreaTop + Max(0,
-          (Screen.WorkAreaHeight - 900) div 2), Min(1600, Screen.WorkAreaWidth),
-          Min(900, Screen.WorkAreaHeight));
+        if FVideo then
+        begin
+          if not Assigned(FMainProc) then
+          begin
+            FMainProc := DoMain.WindowProc;
+            DoMain.WindowProc := DoMainProc;
+          end;
+          DoMain.SetBounds(Screen.WorkAreaLeft, Screen.WorkAreaTop,
+            DoMain.Width, DoMain.Height);
+          DoMain.ClientWidth := CS_SHOW_VIDEO_WIDTH;
+          DoMain.ClientHeight := CS_SHOW_VIDEO_HEIGHT;
+          DoNote(Format('video: window %dx%d client %dx%d',
+            [DoMain.Width, DoMain.Height, DoMain.ClientWidth,
+            DoMain.ClientHeight]));
+        end
+        else
+          DoMain.SetBounds(Screen.WorkAreaLeft + Max(0,
+            (Screen.WorkAreaWidth - 1600) div 2), Screen.WorkAreaTop + Max(0,
+            (Screen.WorkAreaHeight - 900) div 2),
+            Min(1600, Screen.WorkAreaWidth), Min(900, Screen.WorkAreaHeight));
         DoGo(101, 2000, 150000);
       end;
     101:
@@ -2856,6 +3032,20 @@ begin
           DoSkip('no fx item: ' + DoCaptions(oBar));
           Exit;
         end;
+        if FVideo then
+        begin
+          if FIndex = 0 then
+          begin
+            DoLeave;
+            FCursor := DoViewPoint(DoView.Width div 2, DoView.Height div 3);
+            FCursorShown := True;
+            DoRecord('indicators');
+          end;
+          FItem := i;
+          DoGlide(DoItemCenter(oBar, i), 600, False);
+          DoGo(210, 750, 30000);
+          Exit;
+        end;
         oBar.ClickItem(i);
         DoAfter(400);
       end;
@@ -2876,6 +3066,13 @@ begin
             + DoCaptions(oActions));
           Exit;
         end;
+        if FVideo then
+        begin
+          FItem := i;
+          DoGlide(DoItemCenter(oKinds, i), 500, False);
+          DoGo(212, 650, 30000);
+          Exit;
+        end;
         oKinds.ClickItem(i);
         oActions.ClickItem(DoItemOf(oActions, 'Add'));
         DoAfter(400);
@@ -2890,12 +3087,98 @@ begin
         Inc(FIndex);
         if FIndex <= High(CS_SHOW_INDICATORS) then
           DoGo(200, 400, 30000)
+        else if FVideo then
+          DoGo(216, 1500, 30000)
         else
           DoGo(400, 500, 30000);
+      end;
+    110:
+      begin
+        // video: the whole workspace with live data, no cursor
+        DoFind;
+        DoLeave;
+        FCursorShown := False;
+        DoRect('chart', FChart);
+        DoRect('book', FBook);
+        DoRect('trades', FTrades);
+        DoRect('watch', FWatch);
+        DoRect('entry', FEntry);
+        DoRect('account', FAccount);
+        DoRecord('open');
+        DoAfter(7000);
+      end;
+    111:
+      begin
+        DoStopRecord;
+        DoGo(400, 300, 30000);
+      end;
+    210, 212, 214, 420:
+      begin
+        FPressed := True;
+        DoGo(FStep + 1, 150, 30000);
+      end;
+    422:
+      begin
+        FPressed := True;
+        DoGo(402, 150, 30000);
+      end;
+    211:
+      begin
+        FPressed := False;
+        oBar := DoField(FChart, 'FToolbar').AsObject as TsgcVCLToolbar;
+        oBar.ClickItem(FItem);
+        DoGo(201, 400, 30000);
+      end;
+    213:
+      begin
+        FPressed := False;
+        oPicker := DoField(FChart, 'FPicker').AsObject;
+        oKinds := DoField(oPicker, 'FKinds').AsObject as TsgcVCLToolbar;
+        oActions := DoField(oPicker, 'FActions').AsObject as TsgcVCLToolbar;
+        oKinds.ClickItem(FItem);
+        DoGlide(DoItemCenter(oActions, DoItemOf(oActions, 'Add')), 450, False);
+        DoGo(214, 600, 30000);
+      end;
+    215:
+      begin
+        FPressed := False;
+        oPicker := DoField(FChart, 'FPicker').AsObject;
+        oActions := DoField(oPicker, 'FActions').AsObject as TsgcVCLToolbar;
+        oActions.ClickItem(DoItemOf(oActions, 'Add'));
+        DoGo(202, 400, 30000);
+      end;
+    216:
+      begin
+        DoStopRecord;
+        FCursorShown := False;
+        DoLeave;
+        oPicker := DoField(FChart, 'FPicker').AsObject;
+        if (oPicker is TForm) and TForm(oPicker).Visible then
+          TForm(oPicker).Close;
+        DoGo(110, 1000, 30000);
+      end;
+    421:
+      begin
+        FPressed := False;
+        DoGo(400, 0, 30000);
       end;
     400:
       begin
         DoFind;
+        if FVideo and (FScene = '') then
+        begin
+          oBar := DoField(FEntry, 'FTypeBar').AsObject as TsgcVCLToolbar;
+          FItem := DoItemOf(oBar, 'Limit');
+          FCursor := DoViewPoint(DoView.Width * 3 div 4, DoView.Height div 3);
+          FCursorShown := True;
+          DoRecord('order');
+          if FItem >= 0 then
+          begin
+            DoGlide(DoItemCenter(oBar, FItem), 700, False);
+            DoGo(420, 850, 30000);
+            Exit;
+          end;
+        end;
         if not DoEntryType('Limit') then
         begin
           DoSkip('no Limit type');
@@ -2914,10 +3197,19 @@ begin
         FTarget := RoundTo(DoClampPrice(DoFloat(FChart, 'FLastPrice') *
           0.985), -2);
         DoSetEntry(FTarget, Floor(1000 / FTarget * 10000) / 10000);
+        if FVideo then
+        begin
+          oControl := TControl(DoField(FEntry, 'FBuy').AsObject);
+          DoGlide(DoMainPoint(oControl, oControl.Width div 2,
+            oControl.Height div 2), 800, False);
+          DoGo(422, 1100, 30000);
+          Exit;
+        end;
         DoAfter(500);
       end;
     402:
       begin
+        FPressed := False;
         FCount := DoLines;
         DoBuy;
         DoAfter(500);
@@ -2928,11 +3220,19 @@ begin
           DoEntryMessage + '"') then
           Exit;
         DoLeave;
-        DoAfter(6000);
+        if FVideo then
+          DoGlide(DoMainPoint(FAccount, FAccount.Width div 3,
+            FAccount.Height div 2), 1200, False);
+        DoAfter(IfThen(FVideo, 4500, 6000));
       end;
     404:
       begin
         DoFind;
+        if FVideo then
+        begin
+          DoStopRecord;
+          FCursorShown := False;
+        end;
         DoCapture(FDir + '\hero.bmp', [], False);
         DoRect('chart', FChart);
         DoRect('book', FBook);
@@ -2962,6 +3262,7 @@ begin
         FCursor := DoViewPoint(DoView.Width * 3 div 4, DoView.Height div 5);
         FCursorShown := True;
         DoRecord('chart');
+        FItem := 0;
         DoAfter(400);
       end;
     501:
@@ -3048,8 +3349,46 @@ begin
           DoNum(DoLinePrice(False, FTarget))]));
         DoAfter(1300);
       end;
+    530:
+      begin
+        // video: a click on the cancel box of the amended line
+        if not DoMapPrices or not DoCancelBox(vPoint) then
+        begin
+          DoNote('no cancel box');
+          DoGo(512, 0, 30000);
+          Exit;
+        end;
+        FCount := DoLines;
+        DoGlide(vPoint, 700, True);
+        DoGo(531, 850, 30000);
+      end;
+    531:
+      begin
+        DoMouse(WM_LBUTTONDOWN, MK_LBUTTON, FCursor);
+        FPressed := True;
+        DoAfter(150);
+      end;
+    532:
+      begin
+        DoMouse(WM_LBUTTONUP, 0, FCursor);
+        FPressed := False;
+        DoAfter(300);
+      end;
+    533:
+      begin
+        if not DoUntil(DoLines < FCount, 'the cancel from the chart') then
+          Exit;
+        DoNote('cancelled from the chart');
+        DoGo(512, 1500, 30000);
+      end;
     512:
       begin
+        if FVideo and (FItem >= 0) then
+        begin
+          FItem := -1;
+          DoGo(530, 0, 30000);
+          Exit;
+        end;
         DoStopRecord;
         DoLeave;
         FCursorShown := False;
@@ -3062,7 +3401,7 @@ begin
         DoRect('book', FBook);
         DoRect('trades', FTrades);
         DoRecord('live');
-        DoAfter(5500);
+        DoAfter(IfThen(FVideo, 7000, 5500));
       end;
     601:
       begin
@@ -3071,6 +3410,12 @@ begin
       end;
     700:
       begin
+        if FVideo then
+        begin
+          FCursorShown := False;
+          FItem := 0;
+          DoRecord('brokers');
+        end;
         DoClickMain('FSettingsItem');
         DoAfter(400);
       end;
@@ -3080,6 +3425,14 @@ begin
         if not DoUntil(oDialog <> nil, 'the settings dialog') then
           Exit;
         TsgcTraderSettingsDialog(oDialog).SelectPage(tspBrokers);
+        if FVideo and (FItem <> 740) then
+        begin
+          // the Brokers page a moment before the Add dialog
+          FItem := 740;
+          DoNote('brokers page');
+          DoGo(701, 1500, 30000);
+          Exit;
+        end;
         oBar := DoFindBar(oDialog, 'Add...');
         if oBar = nil then
         begin
@@ -3099,7 +3452,8 @@ begin
           'the Add broker profile dialog') then
           Exit;
         oEdit.DroppedDown := True;
-        DoAfter(1000);
+        DoNote('venue list');
+        DoAfter(IfThen(FVideo, 2500, 1000));
       end;
     703:
       begin
@@ -3146,7 +3500,15 @@ begin
         if not DoUntil(DoSettingsDialog = nil, 'the settings dialog to close')
         then
           Exit;
-        DoGo(800, 500, 30000);
+        if FVideo then
+          DoGo(706, 600, 30000)
+        else
+          DoGo(800, 500, 30000);
+      end;
+    706:
+      begin
+        DoStopRecord;
+        DoGo(900, 800, 30000);
       end;
     800, 803:
       begin
@@ -3219,6 +3581,8 @@ begin
       end;
     903:
       begin
+        if FVideo then
+          DoRect('palette', TWinControl(DoPalette.Popup));
         i := DoResultIndex(CS_SHOW_SYMBOL + '/USDT');
         if not DoUntil(i >= 0, CS_SHOW_SYMBOL + '/USDT in ' + DoResultsText)
         then
@@ -3237,7 +3601,7 @@ begin
           DoBool(FChart, 'FHasInstrument') and (DoBarCount(FChart) >= 3),
           'the chart of ' + CS_SHOW_SYMBOL) then
           Exit;
-        DoAfter(1800);
+        DoAfter(IfThen(FVideo, 3000, 1800));
       end;
     905:
       begin
@@ -3247,6 +3611,14 @@ begin
       end;
     1000:
       begin
+        if FVideo then
+        begin
+          // video: the presets by their shortcuts, then the theme command
+          FIndex := 0;
+          DoRecord('workspaces');
+          DoGo(1050, 1200, 30000);
+          Exit;
+        end;
         if not DoCommandKey(CS_TRADER_CMD_PALETTE) then
         begin
           DoSkip('the palette command has no shortcut');
@@ -3303,9 +3675,76 @@ begin
         else
           DoGo(CS_SHOW_END, 500, 30000);
       end;
+    1050:
+      begin
+        if not DoCommandKey(CS_TRADER_CMD_PRESET + CS_SHOW_VIDEO_PRESETS[FIndex])
+        then
+        begin
+          DoNote('no shortcut for ' + CS_SHOW_VIDEO_PRESETS[FIndex]);
+          DoGo(1060, 0, 30000);
+          Exit;
+        end;
+        DoNote('preset key ' + CS_SHOW_VIDEO_PRESETS[FIndex]);
+        DoAfter(200);
+      end;
+    1051:
+      begin
+        if not DoUntil(SameText(DoField(DoMain, 'FPreset').ToString,
+          'tp' + CS_SHOW_VIDEO_PRESETS[FIndex]),
+          'the preset ' + CS_SHOW_VIDEO_PRESETS[FIndex]) then
+          Exit;
+        DoNote('preset ' + CS_SHOW_VIDEO_PRESETS[FIndex]);
+        DoAfter(2600);
+      end;
+    1052:
+      begin
+        DoFind;
+        DoRect('book', FBook);
+        DoRect('trades', FTrades);
+        DoRect('chart', FChart);
+        DoRect('entry', FEntry);
+        Inc(FIndex);
+        if FIndex <= High(CS_SHOW_VIDEO_PRESETS) then
+          DoGo(1050, 0, 30000)
+        else
+          DoGo(1060, 0, 30000);
+      end;
+    1060:
+      begin
+        DoStopRecord;
+        DoRecord('theme');
+        DoGo(1061, 1000, 30000);
+      end;
+    1061, 1063:
+      begin
+        if not DoCommandKey(CS_TRADER_CMD_THEME) then
+        begin
+          DoSkip('the theme command has no shortcut');
+          Exit;
+        end;
+        DoAfter(200);
+      end;
+    1062, 1064:
+      begin
+        if not DoUntil(DoBool(DoMain, 'FDark') = (FStep = 1064), 'the theme')
+        then
+          Exit;
+        DoNote(IfThen(FStep = 1062, 'light theme', 'dark theme'));
+        DoAfter(2500);
+      end;
+    1065:
+      begin
+        DoStopRecord;
+        DoGo(CS_SHOW_END, 500, 30000);
+      end;
     CS_SHOW_END:
       begin
         DoNote('showcase done');
+        if Assigned(FMainProc) then
+        begin
+          DoMain.WindowProc := FMainProc;
+          FMainProc := nil;
+        end;
         FileClose(FileCreate(FDir + '\showcase_closing.txt'));
         FStep := CS_SHOW_END + 1;
         PostMessage(DoMain.Handle, WM_CLOSE, 0, 0);
