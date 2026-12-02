@@ -1,0 +1,22 @@
+# Build output
+bin/
+dcu/
+
+# Binaries
+*.exe
+*.dll
+*.bpl
+*.dcp
+*.dcu
+*.zip
+
+# IDE local files
+*.local
+*.identcache
+*.dsk
+*.stat
+__history/
+__recovery/
+
+# Settings and API keys
+*.ini

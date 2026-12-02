@@ -1,0 +1,132 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{5E8C2A71-9B4D-4F36-A0E2-7D13C6B59F84}</ProjectGuid>
+        <MainSource>sgcTrader.dpr</MainSource>
+        <Base>True</Base>
+        <Config Condition="'$(Config)'==''">Release</Config>
+        <TargetedPlatforms>3</TargetedPlatforms>
+        <AppType>Application</AppType>
+        <FrameworkType>VCL</FrameworkType>
+        <ProjectVersion>20.3</ProjectVersion>
+        <Platform Condition="'$(Platform)'==''">Win64</Platform>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_1)'!=''">
+        <Cfg_1>true</Cfg_1>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Debug' or '$(Cfg_2)'!=''">
+        <Cfg_2>true</Cfg_2>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Base)'!=''">
+        <SanitizedProjectName>sgcTrader</SanitizedProjectName>
+        <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Winapi;System.Win;$(DCC_Namespace)</DCC_Namespace>
+        <DCC_DcuOutput>..\..\dcu\$(Platform)\$(Config)</DCC_DcuOutput>
+        <DCC_ExeOutput>..\..\bin\$(Platform)\$(Config)</DCC_ExeOutput>
+        <DCC_UnitSearchPath>..\..\Source;$(SGCWS_SOURCE);$(SGCUI_SOURCE);$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_IncludePath>..\..\Source;$(SGCWS_SOURCE);$(SGCUI_SOURCE);$(DCC_IncludePath)</DCC_IncludePath>
+        <DCC_Define>SGC_CUSTOM_INDY;$(DCC_Define)</DCC_Define>
+        <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
+        <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
+        <Icon_MainIcon>sgcTrader.ico</Icon_MainIcon>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_MajorVer>2026</VerInfo_MajorVer>
+        <VerInfo_MinorVer>12</VerInfo_MinorVer>
+        <VerInfo_Release>0</VerInfo_Release>
+        <VerInfo_Build>0</VerInfo_Build>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <VerInfo_Keys>CompanyName=eSeGeCe;FileDescription=sgcTrader;FileVersion=2026.12.0.0;InternalName=sgcTrader.exe;LegalCopyright=Copyright eSeGeCe 2026;LegalTrademarks=;OriginalFilename=sgcTrader.exe;ProductName=sgcTrader;ProductVersion=2026.12.0.0;Comments=</VerInfo_Keys>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_1)'!=''">
+        <DCC_Define>RELEASE;$(DCC_Define)</DCC_Define>
+        <DCC_DebugInformation>0</DCC_DebugInformation>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2)'!=''">
+        <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
+        <DCC_Optimize>false</DCC_Optimize>
+    </PropertyGroup>
+    <ItemGroup>
+        <DelphiCompile Include="$(MainSource)">
+            <MainSource>MainSource</MainSource>
+        </DelphiCompile>
+        <DCCReference Include="sgcTrader_UI_Main.pas">
+            <Form>sgcTraderMainForm</Form>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_Panel.pas"/>
+        <DCCReference Include="sgcTrader_UI_FrameTick.pas"/>
+        <DCCReference Include="sgcTrader_UI_FrameTick_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Workspace.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart.pas">
+            <Form>sgcTraderChartPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_OrderBook.pas">
+            <Form>sgcTraderOrderBookPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_Trades.pas">
+            <Form>sgcTraderTradesPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_Watchlist.pas">
+            <Form>sgcTraderWatchlistPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_OrderEntry.pas">
+            <Form>sgcTraderOrderEntryPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_Account.pas">
+            <Form>sgcTraderAccountPanel</Form>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="sgcTrader_UI_Commands.pas"/>
+        <DCCReference Include="sgcTrader_UI_Commands_Symbols.pas"/>
+        <DCCReference Include="sgcTrader_UI_Notify.pas"/>
+        <DCCReference Include="sgcTrader_UI_Settings.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart_Setup.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart_Indicators.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart_Drawings.pas"/>
+        <DCCReference Include="sgcTrader_UI_Chart_Orders.pas"/>
+        <DCCReference Include="sgcTrader_UI_OrderBook_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Trades_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Watchlist_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_OrderEntry_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Account_Logic.pas"/>
+        <DCCReference Include="sgcTrader_UI_Main_Logic.pas"/>
+        <BuildConfiguration Include="Base">
+            <Key>Base</Key>
+        </BuildConfiguration>
+        <BuildConfiguration Include="Release">
+            <Key>Cfg_1</Key>
+            <CfgParent>Base</CfgParent>
+        </BuildConfiguration>
+        <BuildConfiguration Include="Debug">
+            <Key>Cfg_2</Key>
+            <CfgParent>Base</CfgParent>
+        </BuildConfiguration>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Delphi.Personality.12</Borland.Personality>
+        <Borland.ProjectType>Application</Borland.ProjectType>
+        <BorlandProject>
+            <Delphi.Personality>
+                <Source>
+                    <Source Name="MainSource">sgcTrader.dpr</Source>
+                </Source>
+            </Delphi.Personality>
+            <Platforms>
+                <Platform value="Win32">True</Platform>
+                <Platform value="Win64">True</Platform>
+            </Platforms>
+        </BorlandProject>
+        <ProjectFileVersion>12</ProjectFileVersion>
+    </ProjectExtensions>
+    <Import Project="$(BDS)\Bin\CodeGear.Delphi.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Delphi.Targets')"/>
+</Project>

@@ -1,0 +1,22 @@
+*******************************************************
+
+ sgcTrader
+
+*******************************************************
+
+ [*] : Bug
+ [+] : New
+ [-] : Deleted
+ [/] : Breaking changes
+
+Versions
+--------
+
+2026.12.0: 2026 December
+
+ [+] : First release of sgcTrader, a free crypto trading terminal for 64 bit Windows.
+ [+] : Venues: Binance spot and USD-M futures, OKX, Bybit, Coinbase Advanced Trade, KuCoin, Kraken Spot, Kraken Futures, Gate, Deribit and Bitget, plus a built-in paper broker on live market data.
+ [+] : Charts with six intervals, Candles, OHLC, Line and Heikin-Ashi, nine indicators and drawing tools; trading from the chart with order lines that drag to amend, and take profit and stop loss from the position line.
+ [+] : Order book with depth chart and DOM ladder, trades, watchlist, order entry and account panels in a dockable workspace with Classic, Pro, Scalper and Futures presets.
+ [+] : Risk limits, confirmations, a double submit lock and Lock trading; API keys are kept only in the Windows Credential Manager.
+ [+] : Command palette (Ctrl+K) and configurable hotkeys, including Buy at ask, Sell at bid, Cancel all orders and Flatten position.

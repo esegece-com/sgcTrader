@@ -1,0 +1,3 @@
+# Keep every file byte for byte as in the sgcTrader tree: no line ending
+# conversion, so the .bat files keep CRLF and the test fixtures stay exact.
+* -text
