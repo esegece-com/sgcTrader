@@ -86,7 +86,7 @@ In the IDE, set both as Windows user environment variables before starting RAD S
 From a command prompt:
 
 ```
-call "C:\Program Files (x86)\Embarcadero\Studio.0insvars.bat"
+call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat"
 set SGCWS_SOURCE=C:\Components\sgcWebSockets\Source
 set SGCUI_SOURCE=C:\Components\sgcUI\Source
 msbuild App\Trader\sgcTrader.dproj /t:Build /p:Config=Release /p:Platform=Win64
